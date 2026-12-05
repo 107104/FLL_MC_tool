@@ -88,24 +88,25 @@ function showTab(tab) {
 
 function renderConsole(){
  const groups=matchGroups(),idx=activeIndex(),cur=groups[idx],next=groups[idx+1],e=db.events.find(x=>x.id===selectedEvent());
- const tableLabel=g=>g.matches.map(m=>m.table).join(', ');
+ const tableLabel=g=>g.matches.flatMap(m=>m.physicalTables ? m.physicalTables.filter((_,i)=>[m.team1,m.team2][i]) : [m.table]).join(', ');
  document.getElementById('statCurrent').textContent=cur?`Round ${cur.round}`:'No matches';
- document.getElementById('statCurrentSub').textContent=cur?`${cur.time||'Time not set'} · ${cur.matches.length} table(s)`:'Import a schedule to begin';
+ document.getElementById('statCurrentSub').textContent=cur?`${cur.time||'Time not set'} · ${cur.matches.reduce((n,m)=>n+(m.physicalTables?[m.team1,m.team2].filter(Boolean).length:1),0)} table(s)`:'Import a schedule to begin';
  document.getElementById('statNext').textContent=next?`Round ${next.round}`:'End of queue';
- document.getElementById('statNextSub').textContent=next?`${next.time||'Time not set'} · ${next.matches.length} table(s)`:'No upcoming round';
+ document.getElementById('statNextSub').textContent=next?`${next.time||'Time not set'} · ${next.matches.reduce((n,m)=>n+(m.physicalTables?[m.team1,m.team2].filter(Boolean).length:1),0)} table(s)`:'No upcoming round';
+ const displayMatches=cur?cur.matches.flatMap(m=>m.physicalTables ? [m.team1,m.team2].flatMap((n,i)=>n?[{...m,table:m.physicalTables[i],team1:n,team2:''}]:[]) : [m]):[];
  const playing=cur?cur.matches.flatMap(m=>[m.team1,m.team2].filter(Boolean)):[];
  document.getElementById('statTeams').textContent=playing.length;
- document.getElementById('statTeamsSub').textContent=cur?`Across ${cur.matches.length} active table(s)`:'No active tables';
+ document.getElementById('statTeamsSub').textContent=cur?`Across ${displayMatches.length} active table(s)`:'No active tables';
  document.getElementById('heroMatch').textContent=cur?`Round ${cur.round}`:'No matches loaded';
- document.getElementById('heroMeta').textContent=cur?`${cur.time||'Time not set'} · ${cur.matches.length} table(s) · ${playing.length} teams`:(e?.name||'Select an event');
- document.getElementById('currentTeams').innerHTML=cur?cur.matches.map(m=>`<div class="table-group ${tableColorClass(m.table)}"><h4 class="table-heading">Table ${esc(m.table)} · Match ${esc(m.number)}</h4>${[m.team1,m.team2].filter(Boolean).map(n=>{const t=team(n);return `<div class="teamline"><div class="teamnumber">${esc(t.number)}</div><div class="teaminfo"><div class="teamname">${esc(t.name)}</div><div class="sub">${esc(t.pronunciation||'Pronunciation not entered')}${t.city?' · '+esc(t.city):''}</div>${t.bio?`<div class="sub">${esc(t.bio)}</div>`:''}</div><button class="btn small" data-profile="${esc(t.number)}">Profile</button></div>`}).join('')}</div>`).join(''):'<div class="empty">No round selected. Import a schedule or choose another event.</div>';
+ document.getElementById('heroMeta').textContent=cur?`${cur.time||'Time not set'} · ${displayMatches.length} table(s) · ${playing.length} teams`:(e?.name||'Select an event');
+ document.getElementById('currentTeams').innerHTML=cur?displayMatches.map(m=>`<div class="table-group ${tableColorClass(m.table)}"><h4 class="table-heading">Table ${esc(m.table)} · Match ${esc(m.number)}</h4>${[m.team1,m.team2].filter(Boolean).map(n=>{const t=team(n);return `<div class="teamline"><div class="teamnumber">${esc(t.number)}</div><div class="teaminfo"><div class="teamname">${esc(t.name)}</div><div class="sub">${esc(t.pronunciation||'Pronunciation not entered')}${t.city?' · '+esc(t.city):''}</div>${t.bio?`<div class="sub">${esc(t.bio)}</div>`:''}</div><button class="btn small" data-profile="${esc(t.number)}">Profile</button></div>`}).join('')}</div>`).join(''):'<div class="empty">No round selected. Import a schedule or choose another event.</div>';
  document.querySelectorAll('#currentTeams [data-profile]').forEach(b=>b.addEventListener('click',()=>quickProfile(b.dataset.profile)));
  
 const key = selectedEvent();
 
 const defaultScript = cur
   ? "Welcome to the robot game! " +
-    cur.matches.map(m => {
+    displayMatches.map(m => {
       const names = [m.team1, m.team2]
         .filter(Boolean)
         .map(n => team(n).name);
@@ -256,15 +257,18 @@ function gaParseEmcee(rows, runType) {
     const round = Number(raw);
     const time = gaTime((rows[i + 1] || [])[0]);
 
-    // The event uses three tables:
-    // Table 1 = columns B/C
-    // Table 2 = columns D/E
-    // Table 3 = columns F/G
-    const tablePositions = [
-      { table: "1", a: 1, b: 2 },
-      { table: "2", a: 3, b: 4 },
-      { table: "3", a: 5, b: 6 }
-    ];
+    // Discover all A/B pairs from the schedule header, without a fixed limit.
+    const header = rows[i - 1] || [];
+    const tablePositions = [];
+    for (let col = 1; col < header.length; col++) {
+      const label = String(header[col] ?? '').trim().match(/^(\d+)A$/i);
+      if (label && String(header[col + 1] ?? '').trim().toUpperCase() === label[1] + 'B') {
+        tablePositions.push({ table: label[1], a: col, b: col + 1 });
+      }
+    }
+    if (!tablePositions.length && row.slice(1).some(cleanTeam)) {
+      throw Error(`Round ${round}: missing A/B table headers.`);
+    }
 
     for (const t of tablePositions) {
       const team1 = cleanTeam(row[t.a]);
@@ -280,6 +284,7 @@ function gaParseEmcee(rows, runType) {
         number: matches.length + 1,
         sourceRound: round,
         table: t.table,
+        physicalTables: [String(2 * Number(t.table) - 1), String(2 * Number(t.table))],
         runType,
         startTime: time,
         team1,
@@ -341,7 +346,7 @@ function gaParseEmcee(rows, runType) {
   const date=document.getElementById('announcerEventDate').value;
   data.groups.forEach((g,i)=>{const id=ids[i],event={id,name:names[i],date,venue:'Announcer-uploaded Excel · local data'};
    const existing=db.events.find(e=>e.id===id);if(existing)Object.assign(existing,event);else db.events.push(event);
-   db.matches=db.matches.filter(m=>m.event!==id).concat(g.matches.map(m=>({...m,event:id})));db.cursor[id]=0;delete db.scripts[id];
+   db.matches=db.matches.filter(m=>m.event!==id).concat(g.matches.map(m=>({...m,event:id})));db.cursor[id]=0;
   });
   data.teams.forEach(t=>{const i=db.teams.findIndex(x=>String(x.number)===t.number);if(i<0)db.teams.push(t);else db.teams[i]={...db.teams[i],...Object.fromEntries(Object.entries(t).filter(([k,v])=>k==='number'||v!==''))};});
   saveDB();renderAll();document.getElementById('eventSelect').value=ids[0];renderConsole();renderMatches();
